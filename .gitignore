@@ -1,0 +1,6 @@
+# Secrets + local data — NEVER commit these.
+queue-key.txt
+jobs.json
+jobs.json.tmp
+node_modules/
+*.log
