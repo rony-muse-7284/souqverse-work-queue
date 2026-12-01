@@ -1,0 +1,1 @@
+{"description":"Shared work queue for @souqverse_bot video makers (2 Muse accounts + 4 Instinct humans). No bot token, no Telegram contact.","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"souqverse-work-queue","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
