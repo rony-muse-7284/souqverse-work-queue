@@ -122,7 +122,7 @@ function readBody(req) {
     const chunks = [];
     req.on('data', (c) => {
       chunks.push(c);
-      if (Buffer.concat(chunks).length > 200000) { // 200 KB cap
+      if (Buffer.concat(chunks).length > 5000000) { // 5 MB cap (jobs can carry embedded reference photos as base64)
         reject(new Error('body too large'));
         req.destroy();
       }
@@ -144,6 +144,13 @@ function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(body);
+}
+// API responses carry photo metadata only (name/mime) — never the base64 bytes,
+// so GET /jobs stays small; bytes come from GET /jobs/:id/photos/:index.
+function publicJob(j) {
+  const out = Object.assign({}, j);
+  out.photos = (j.photos || []).map((p) => ({ name: p.name, mime: p.mime }));
+  return out;
 }
 function sendHtml(res, status, html) {
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -171,6 +178,11 @@ function renderPage(key, jobs, notice) {
       const href = /^https?:\/\//i.test(r) ? r : '#';
       return '<li><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(r) + '</a></li>';
     }).join('');
+    const photosHtml = (j.photos || []).map((p, i) => {
+      const src = '/jobs/' + esc(j.id) + '/photos/' + i + '?key=' + encodeURIComponent(key);
+      return '<a href="' + src + '" target="_blank" rel="noopener" title="' + esc(p.name || ('photo ' + (i + 1))) + '">' +
+        '<img src="' + src + '" alt="' + esc(p.name || ('photo ' + (i + 1))) + '" style="max-width:180px;max-height:180px;object-fit:cover;border:1px solid #555;border-radius:8px;margin:4px"></a>';
+    }).join('');
     const drive = j.drive_link
       ? '<p>🔗 الفيديو: <a href="' + esc(j.drive_link) + '" target="_blank" rel="noopener">' + esc(j.drive_link) + '</a></p>'
       : '';
@@ -194,7 +206,7 @@ function renderPage(key, jobs, notice) {
       ' · <b>المكلف:</b> ' + esc(j.assigned_to ? makerName(j.assigned_to) + ' (' + j.assigned_to + ')' : '— أي صانع') +
       (j.claimed_by ? ' · <b>اللي واخدها:</b> ' + esc(j.claimed_by) : '') + '</p>' +
       '<details open><summary>الوصف الكامل</summary><pre>' + esc(j.spec) + '</pre></details>' +
-      (refs ? '<ul>' + refs + '</ul>' : '') + drive + claimForm + doneForm +
+      (refs ? '<ul>' + refs + '</ul>' : '') + (photosHtml ? '<p>📷 الصور المرجعية:<br>' + photosHtml + '</p>' : '') + drive + claimForm + doneForm +
       '<p class="meta">أُنشئت ' + esc(j.created_at || '') + ' · آخر تحديث ' + esc(j.updated_at || '') + '</p>' +
       '</article>';
   }).join('\n') || '<p>مفيش شغلانات لسه.</p>';
@@ -264,16 +276,44 @@ function handleCreate(body) {
     }
     user_label = body.user_label;
   }
+  // Embedded reference photos (2026-12-02: replaces muse.ai upload links, whose
+  // per-file approval card, 48h expiry and maker-side 403s blocked the work).
+  // Each: {name, mime, data} with data = base64 of the image bytes. Total
+  // decoded size capped at 3 MB; served back from this server, never re-hosted.
+  let photos = [];
+  if (body.photos !== undefined && body.photos !== null) {
+    if (!Array.isArray(body.photos)) {
+      return { status: 400, body: { ok: false, error: 'photos must be an array' } };
+    }
+    const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+    let totalBytes = 0;
+    for (const p of body.photos) {
+      if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !p.name.trim() || p.name.length > 120 ||
+          typeof p.mime !== 'string' || !ALLOWED_MIME.has(p.mime) ||
+          typeof p.data !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(p.data)) {
+        return { status: 400, body: { ok: false, error: 'photos entries must be {name, mime, data-base64} with an image mime' } };
+      }
+      const buf = Buffer.from(p.data, 'base64');
+      if (buf.length === 0 || buf.length > 1000000) {
+        return { status: 400, body: { ok: false, error: 'each photo must be 1 byte – 1 MB decoded' } };
+      }
+      totalBytes += buf.length;
+      photos.push({ name: p.name.trim(), mime: p.mime, data: p.data });
+    }
+    if (totalBytes > 3000000) {
+      return { status: 400, body: { ok: false, error: 'photos total must be under 3 MB decoded' } };
+    }
+  }
   const jobs = loadJobs();
   const job = {
-    id: newJobId(), title, spec, refs, assigned_to, user_label,
+    id: newJobId(), title, spec, refs, assigned_to, user_label, photos,
     status: 'new', claimed_by: null, drive_link: null,
     created_at: nowIso(), updated_at: nowIso(),
   };
   jobs.push(job);
   saveJobs(jobs);
-  log('job created ' + job.id + ' assigned_to=' + (assigned_to || 'any'));
-  return { status: 201, body: { ok: true, job } };
+  log('job created ' + job.id + ' assigned_to=' + (assigned_to || 'any') + ' photos=' + photos.length);
+  return { status: 201, body: { ok: true, job: publicJob(job) } };
 }
 
 function handleClaim(id, body) {
@@ -319,8 +359,7 @@ function handleDelete(id) {
   return { status: 200, body: { ok: true, deleted: id } };
 }
 
-function handleDone(id, body) {
-  const maker = typeof body.maker === 'string' ? body.maker.trim() : '';
+function handleDone(id, body) {  const maker = typeof body.maker === 'string' ? body.maker.trim() : '';
   const drive_link = typeof body.drive_link === 'string' ? body.drive_link.trim() : '';
   if (!maker || !MAKER_EMAILS.has(maker)) {
     return { status: 400, body: { ok: false, error: 'maker must be one of the 6 makers' } };
@@ -376,7 +415,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && pathName === '/jobs') {
-      sendJson(res, 200, { ok: true, jobs: loadJobs() });
+      sendJson(res, 200, { ok: true, jobs: loadJobs().map(publicJob) });
+      return;
+    }
+    const photoMatch = pathName.match(/^\/jobs\/([^/]+)\/photos\/(\d+)$/);
+    if (req.method === 'GET' && photoMatch) {
+      const job = loadJobs().find((j) => j.id === decodeURIComponent(photoMatch[1]));
+      const photo = job && (job.photos || [])[parseInt(photoMatch[2], 10)];
+      if (!photo) { sendJson(res, 404, { ok: false, error: 'photo not found' }); return; }
+      const buf = Buffer.from(photo.data, 'base64');
+      res.writeHead(200, { 'Content-Type': photo.mime, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=3600' });
+      res.end(buf);
       return;
     }
     if (req.method === 'POST' && pathName === '/jobs') {
@@ -402,7 +451,6 @@ const server = http.createServer(async (req, res) => {
       } else sendJson(res, r.status, r.body);
       return;
     }
-
     const deleteMatch = pathName.match(/^\/jobs\/([^/]+)$/);
     if (req.method === 'DELETE' && deleteMatch) {
       const r = handleDelete(decodeURIComponent(deleteMatch[1]));
