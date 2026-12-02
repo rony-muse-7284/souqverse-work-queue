@@ -193,7 +193,7 @@ function renderPage(key, jobs, notice) {
       (j.user_label ? ' · <b>العميل:</b> ' + esc(j.user_label) : '') +
       ' · <b>المكلف:</b> ' + esc(j.assigned_to ? makerName(j.assigned_to) + ' (' + j.assigned_to + ')' : '— أي صانع') +
       (j.claimed_by ? ' · <b>اللي واخدها:</b> ' + esc(j.claimed_by) : '') + '</p>' +
-      '<details><summary>الوصف الكامل</summary><pre>' + esc(j.spec) + '</pre></details>' +
+      '<details open><summary>الوصف الكامل</summary><pre>' + esc(j.spec) + '</pre></details>' +
       (refs ? '<ul>' + refs + '</ul>' : '') + drive + claimForm + doneForm +
       '<p class="meta">أُنشئت ' + esc(j.created_at || '') + ' · آخر تحديث ' + esc(j.updated_at || '') + '</p>' +
       '</article>';
