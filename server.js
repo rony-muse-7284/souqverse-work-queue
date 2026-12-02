@@ -302,6 +302,23 @@ function handleClaim(id, body) {
   return { status: 200, body: { ok: true, job } };
 }
 
+function handleDelete(id) {
+  // Coordinator-only: remove an UNCLAIMED (new) job, e.g. when it is replaced
+  // by a re-post with corrected refs/spec. Claimed/done jobs are never deleted
+  // this way — their work is already in progress or delivered.
+  const jobs = loadJobs();
+  const idx = jobs.findIndex((j) => j.id === id);
+  if (idx === -1) return { status: 404, body: { ok: false, error: 'job not found' } };
+  const job = jobs[idx];
+  if (job.status !== 'new') {
+    return { status: 409, body: { ok: false, error: 'only an unclaimed (new) job can be deleted; this job is ' + job.status } };
+  }
+  jobs.splice(idx, 1);
+  saveJobs(jobs);
+  log('job deleted ' + id + ' (' + job.title + ')');
+  return { status: 200, body: { ok: true, deleted: id } };
+}
+
 function handleDone(id, body) {
   const maker = typeof body.maker === 'string' ? body.maker.trim() : '';
   const drive_link = typeof body.drive_link === 'string' ? body.drive_link.trim() : '';
@@ -383,6 +400,13 @@ const server = http.createServer(async (req, res) => {
         redirectToQueue(res, key);
         if (r.status !== 200) log('done rejected ' + doneMatch[1] + ': ' + r.body.error);
       } else sendJson(res, r.status, r.body);
+      return;
+    }
+
+    const deleteMatch = pathName.match(/^\/jobs\/([^/]+)$/);
+    if (req.method === 'DELETE' && deleteMatch) {
+      const r = handleDelete(decodeURIComponent(deleteMatch[1]));
+      sendJson(res, r.status, r.body);
       return;
     }
 
