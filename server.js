@@ -75,18 +75,31 @@ function makerName(email) {
 }
 
 // ---- job store (sync fs = atomic read-check-write) --------------------------
+// Unbroker's app dir turned out read-only (POST /jobs 500s there while the
+// same code works locally), so the store keeps jobs in memory and treats
+// the file as a best-effort backup: a failed write must never break a request.
+// Jobs live in memory until the process restarts; the coordinator re-posts
+// any posted-but-undelivered job it no longer sees on GET /jobs.
+let MEM_JOBS = null;
 function loadJobs() {
+  if (MEM_JOBS) return MEM_JOBS;
   try {
     const data = JSON.parse(fs.readFileSync(JOBS_FILE, 'utf8'));
-    return Array.isArray(data) ? data : [];
+    MEM_JOBS = Array.isArray(data) ? data : [];
   } catch (_) {
-    return [];
+    MEM_JOBS = [];
   }
+  return MEM_JOBS;
 }
 function saveJobs(jobs) {
-  const tmp = JOBS_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(jobs, null, 2), 'utf8');
-  fs.renameSync(tmp, JOBS_FILE);
+  MEM_JOBS = jobs;
+  try {
+    const tmp = JOBS_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(jobs, null, 2), 'utf8');
+    fs.renameSync(tmp, JOBS_FILE);
+  } catch (e) {
+    log('WARN jobs.json not writable (' + (e && e.message) + ') — jobs kept in memory only');
+  }
 }
 function newJobId() {
   return 'q-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
