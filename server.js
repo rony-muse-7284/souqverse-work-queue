@@ -197,7 +197,11 @@ function renderPage(key, jobs, notice) {
         '<input type="hidden" name="key" value="' + esc(key) + '">' +
         '<input type="email" name="maker" placeholder="إيميلك" required> ' +
         '<input type="url" name="drive_link" placeholder="لينك Drive للفيديو" required> ' +
-        '<button type="submit">خلصت — سلّم</button></form>'
+        '<button type="submit">خلصت — سلّم</button></form>' +
+        '<form method="POST" action="/jobs/' + esc(j.id) + '/release">' +
+        '<input type="hidden" name="key" value="' + esc(key) + '">' +
+        '<input type="email" name="maker" placeholder="إيميلك" required> ' +
+        '<button type="submit">سيب الشغلانة</button></form>'
       : '';
     return '<article>' +
       '<h3>' + esc(j.title) + ' <span class="badge">' + esc(statusBadge) + '</span></h3>' +
@@ -342,6 +346,33 @@ function handleClaim(id, body) {
   return { status: 200, body: { ok: true, job } };
 }
 
+function handleRelease(id, body) {
+  // A maker releases a claimed job back to 'new' — e.g. the coordinator told
+  // them to skip it (superseded/reassigned). Only the claiming maker may
+  // release it. Without this, the one-job-at-a-time rule in handleClaim
+  // blocks them from taking any other job (2026-12-04: g6028t could not
+  // claim the Yusuf rebuild while still holding the skipped ep1 redo).
+  const maker = typeof body.maker === 'string' ? body.maker.trim() : '';
+  if (!maker || !MAKER_EMAILS.has(maker)) {
+    return { status: 400, body: { ok: false, error: 'maker must be one of the 6 makers' } };
+  }
+  const jobs = loadJobs();
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { status: 404, body: { ok: false, error: 'job not found' } };
+  if (job.status !== 'claimed') {
+    return { status: 409, body: { ok: false, error: 'job is ' + job.status + ', not claimed' } };
+  }
+  if (job.claimed_by !== maker) {
+    return { status: 403, body: { ok: false, error: 'job is claimed by ' + job.claimed_by } };
+  }
+  job.status = 'new';
+  job.claimed_by = null;
+  job.updated_at = nowIso();
+  saveJobs(jobs);
+  log('job released ' + job.id + ' by ' + maker);
+  return { status: 200, body: { ok: true, job } };
+}
+
 function handleDelete(id) {
   // Coordinator-only: remove an UNCLAIMED (new) job, e.g. when it is replaced
   // by a re-post with corrected refs/spec. Claimed/done jobs are never deleted
@@ -448,6 +479,15 @@ const server = http.createServer(async (req, res) => {
       if (isForm(req)) {
         redirectToQueue(res, key);
         if (r.status !== 200) log('done rejected ' + doneMatch[1] + ': ' + r.body.error);
+      } else sendJson(res, r.status, r.body);
+      return;
+    }
+        const releaseMatch = pathName.match(/^\/jobs\/([^/]+)\/release$/);
+    if (req.method === 'POST' && releaseMatch) {
+      const r = handleRelease(decodeURIComponent(releaseMatch[1]), body);
+      if (isForm(req)) {
+        redirectToQueue(res, key);
+        if (r.status !== 200) log('release rejected ' + releaseMatch[1] + ': ' + r.body.error);
       } else sendJson(res, r.status, r.body);
       return;
     }
